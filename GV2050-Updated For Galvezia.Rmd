@@ -1,0 +1,626 @@
+---
+title: "Galvezia analyses"
+author: "Nicolás Velasco"
+date: "21/08/2021"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+# Load required packages
+library(tidyverse)
+library(gganimate)
+library(gifski)
+library(lubridate)
+library(ggrepel)
+library(showtext)
+library(patchwork)
+library(rgbif)
+library(dplyr)
+library(raster)
+library(sp)
+library(FactoMineR)
+library(factoextra)
+library(nicheROVER)
+library(readxl)
+library(ggplot2)
+library(broom)
+```
+
+# Read in data
+```{r}
+# Read in data
+# Note: file needs to be saved as comma delimited CSV. Ask to put zeros or NAs in empty cells
+prop_data <- read_csv("data/galvezia.csv") %>% 
+  mutate(monitoring_date = as.Date(monitoring_date,
+  format = '%d/%m/%Y')) %>% 
+  mutate(planting_date = as.Date(planting_date,
+  format = '%d/%m/%Y')) %>% 
+  mutate(n_flower_buds = as.numeric(n_flower_buds)) %>% 
+  mutate(n_flowers = as.numeric(n_flowers)) %>%  
+  mutate(Second_branch_lenght = as.numeric(Second_branch_lenght)) #%>% 
+
+#check date in prop data
+fechas_2024 <- unique(prop_data$monitoring_date[grepl("^2024", prop_data$monitoring_date)])
+print(fechas_2024)
+
+#se revisó por cantidad de datos (muchas plantas después de la fecha de siembra) y se determinó que las dos fechas malas son: 
+
+prop_data$monitoring_date[prop_data$monitoring_date == as.Date("2024-08-05")] <- as.Date("2024-05-08")
+prop_data$monitoring_date[prop_data$monitoring_date == as.Date("2024-11-04")] <- as.Date("2024-04-11")
+
+```
+
+## First flowers
+```{r}
+first_buds <- prop_data %>% 
+  filter(n_flower_buds != 0) %>% 
+  group_by(ID) %>% 
+  filter(monitoring_date == min(monitoring_date)) %>% 
+  mutate(buds_time = difftime(monitoring_date, planting_date, 'days'))
+
+# Get 5-number summary and convert to months
+summary(as.numeric(first_buds$buds_time))/30.5
+
+# Most plants had their first flowers b/w 4th - 5th month
+
+# Note: a better estimate of 1st flowering date is probably b/w first recording of flowers and the monitoring before (do if you have time)
+```
+
+# Graph first flowers
+```{r}
+# Get data ready (yes/no buds and then num yes/num plants*100 )
+pct_table <- prop_data %>% 
+  filter(state != 'muerta') %>% 
+  mutate( buds = ifelse(n_flower_buds == 0, 'no', 'yes')) %>% 
+  group_by(monitoring_date) %>% 
+  summarize(buds_pct = sum(buds == 'yes')/length(monitoring_date)*100)
+
+# Time between planting and 1st record of buds
+time_1_buds <- (min(prop_data$monitoring_date[prop_data$n_flower_buds>0])-min(prop_data$planting_date))/30.4167
+
+# Time until peak in budding individuals
+time_peak_buds <- (min(pct_table$monitoring_date[pct_table$buds_pct ==  max(pct_table$buds_pct)])-min(prop_data$planting_date))/30.4167
+
+# Points for arrow annotations
+# x_end <- c(min(prop_data$monitoring_date[prop_data$n_flowers>0]), min(pct_table$monitoring_date[pct_table$flower_pct ==  max(pct_table$flower_pct)]))
+# 
+# y_end <- c(min(pct_table$flower_pct[pct_table$flower_pct>0]), min(pct_table$flower_pct[pct_table$flower_pct ==  max(pct_table$flower_pct)]))
+# 
+# x <- c('2021-08-28', '2021-11-26')
+# 
+# y <- c(0, 75)
+
+# Title for graph
+title_buds <- expression(paste('Budding of ', italic('G. leucantha '), 'in lab conditions'))
+
+# Graph of % of flowering individuals
+budding_graph <- ggplot(pct_table, aes(x = monitoring_date, y = buds_pct)) +
+  geom_line() +
+  geom_point() +
+  theme_bw() +
+  scale_x_date(date_labels = "%d-%b",
+               expand = c(0, 0), breaks = unique(prop_data$monitoring_date)) +
+  theme(legend.position = 'none',
+        axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1, size = 6)) +
+  xlab("Date") +
+  ylab("Budding individuals (%)") +
+  ggtitle(title_buds) + 
+  annotate(geom = "curve", x = as.Date('2024-04-28', '%Y-%m-%d'), y = 14, xend = as.Date('2024-04-24', '%Y-%m-%d')-5, yend = 5, curvature = .3, arrow = arrow(length = unit(2, "mm"))) +
+  annotate(geom = "text", x = as.Date('2024-04-05', '%Y-%m-%d'), y = 20, label = "First budding \n individuals", hjust = "left") + 
+  annotate(geom = "curve", x = as.Date('2024-08-08', '%Y-%m-%d'), y = 42, xend = as.Date('2024-08-01', '%Y-%m-%d')-5, yend = 34, curvature = .3, arrow = arrow(length = unit(2, "mm"))) +
+  annotate(geom = "text", x = as.Date('2024-07-02', '%Y-%m-%d'), y = 44, label = "Peak budding time", hjust = "left") +
+  geom_smooth(color = "red", se = FALSE, size = 0.7) +  # Thinner red smoothing line
+  geom_vline(xintercept = as.Date('2024-07-26', '%Y-%m-%d'), linetype = "dashed", color = "red") +  # Red vertical dashed line
+  ylim(0, 50)
+
+budding_graph
+
+
+# To do: arrow annotations for first flowers and peak. Segment annotations for 4 and 6 months
+# To do: highlight specific points
+```
+
+
+
+# Another buds graph
+```{r}
+# get data in correct format
+bud2_df <- prop_data %>% 
+  group_by(monitoring_date) %>% 
+  summarize( mean_n = mean(as.numeric(n_flower_buds), na.rm = T),
+             se = sd(n_flower_buds, na.rm = T)/sqrt(length(n_flower_buds))) # Fix, there is one NA
+
+# create graph
+graph_buds2 <- ggplot(data = bud2_df, aes( x = monitoring_date, y = mean_n)) + 
+    geom_errorbar(aes(ymin=mean_n-se, ymax=mean_n+se), width=.1) +
+  geom_line() +
+  geom_point() +
+  theme_classic() +
+  scale_x_date(date_labels = "%d-%b",
+               expand = c(0,0), breaks = unique(prop_data$monitoring_date)) +
+  theme(legend.position = 'none',
+        axis.text.x = element_text(angle = 45, vjust = 1, hjust=1, size = 6)) +
+  labs(
+    x = 'Monitoring date',
+    y = 'Mean Number of Fruits ± SE',
+    title = ''
+  ) +
+  scale_x_date(date_labels = "%b-%y",
+               date_breaks = '1 month',
+               guide = guide_axis(check.overlap = T)) +
+  theme(legend.position = 'none', # adds diagonal labels
+        axis.text.x = element_text(angle = 45, vjust = 1, hjust=1, size = 6))
+
+graph_buds2
+
+# Save graph
+ggsave("graphs/fruits_cumulative.png", width = 7, height = 4)
+```
+
+
+
+
+# Find heights that have decreased from the last to the current monitoring
+```{r}
+height_errors <- prop_data %>% 
+  filter(monitoring_date == '2022-10-07' | monitoring_date == '2022-11-30') %>% 
+  group_by(ID) %>% 
+  summarize(growth = height_cm[2]- height_cm[1])
+```
+
+
+#Add second branch lenght as a proxy of biomass
+```{r}
+# Ensure height values only increase over time for each ID, including the sum as a proxy for biomass
+prop_data <- prop_data %>%
+  mutate(biomass_proxy = height_cm + Second_branch_lenght) %>%  # Calculate the proxy for biomass
+  group_by(ID) %>%
+  arrange(monitoring_date) %>%  # Ensure data is sorted by date
+  mutate(biomass_proxy = cummax(biomass_proxy)) %>%  # Replace each value with the cumulative max
+  ungroup()
+
+# Calculate mean biomass at each monitoring date
+mean_data <- prop_data %>%
+  group_by(monitoring_date) %>%
+  summarise(mean_biomass_proxy = mean(biomass_proxy, na.rm = TRUE)) %>%  # Ignore NA values
+  mutate(mean_biomass_proxy = cummax(mean_biomass_proxy))  # Ensure the mean line only increases
+
+# Title for graph (to be able to use italics)
+title <- expression(paste('Growth of ', italic('G. leucantha '), 'in lab conditions'))
+
+# Create graph
+biomass_line <- ggplot(data = prop_data, aes(x = monitoring_date, y = biomass_proxy, group = ID)) +
+  geom_line(color = 'darkgray') +
+  geom_point(color = 'darkgray') +
+  geom_line(data = mean_data, aes(x = monitoring_date, y = mean_biomass_proxy, group = 1), color = 'firebrick3', size = 1) +
+  scale_x_date(date_labels = "%d-%b",
+               expand = c(0, 0), breaks = unique(prop_data$monitoring_date)) +
+  scale_y_continuous(expand = c(0, 0)) +
+  theme_classic() +
+  theme(legend.position = 'none',
+        axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1, size = 6)) +
+  xlab("Monitoring Date") +
+  ylab("Biomass Proxy (cm)") +
+  ggtitle(title)
+
+biomass_line
+
+```
+#second option
+```{r}
+# Ensure height values only increase over time for each ID, including the sum as a proxy for biomass
+prop_data <- prop_data %>%
+  mutate(biomass_proxy = height_cm + Second_branch_lenght) %>%  # Calculate the proxy for biomass
+  group_by(ID) %>%
+  arrange(monitoring_date) %>%  # Ensure data is sorted by date
+  mutate(biomass_proxy = cummax(biomass_proxy)) %>%  # Replace each value with the cumulative max
+  ungroup()
+
+# Calculate mean biomass and standard error at each monitoring date
+mean_data <- prop_data %>%
+  group_by(monitoring_date) %>%
+  summarise(
+    mean_biomass_proxy = mean(biomass_proxy, na.rm = TRUE),  # Ignore NA values
+    se_biomass_proxy = sd(biomass_proxy, na.rm = TRUE) / sqrt(n())  # Standard error
+  ) %>%
+  mutate(mean_biomass_proxy = cummax(mean_biomass_proxy))  # Ensure the mean line only increases
+
+# Title for graph (to be able to use italics)
+title <- expression(paste('Growth of ', italic('G. leucantha '), 'in lab conditions'))
+
+
+# Create graph with monthly x-axis ticks
+biomass_line <- ggplot(data = mean_data, aes(x = monitoring_date, y = mean_biomass_proxy)) +
+  geom_line(color = 'firebrick3', size = 1) +  # Mean biomass line
+  geom_point(color = 'firebrick3', size = 2) +  # Mean biomass points
+  geom_errorbar(aes(ymin = mean_biomass_proxy - se_biomass_proxy, ymax = mean_biomass_proxy + se_biomass_proxy), 
+                color = 'black', width = 0.2) +  # Error bars
+  scale_x_date(date_labels = "%b %Y",  # Display month and year
+               date_breaks = "1 month",  # Set monthly breaks
+               expand = c(0, 0)) +
+  scale_y_continuous(expand = c(0, 0)) +
+  theme_classic() +
+  theme(legend.position = 'none',
+        axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1, size = 8)) +  # Adjust font size and angle for readability
+  xlab("Monitoring Date") +
+  ylab("Biomass Proxy (cm)") +
+  ggtitle(title)
+
+biomass_line
+```
+
+
+```{r}
+# Step 1: Prepare the data
+# Convert "herbivory" from "si"/"no" to 1/0
+prop_data <- prop_data %>%
+  mutate(herbivory_binary = ifelse(herbivory == "si", 1, 0))
+
+# Step 2: Fit the logistic regression model
+herbivory_model <- glm(herbivory_binary ~ monitoring_date, 
+                       data = prop_data, 
+                       family = binomial)
+
+# Step 3: Generate predictions across the range of monitoring dates
+prediction_data <- data.frame(monitoring_date = seq(min(prop_data$monitoring_date), 
+                                                    max(prop_data$monitoring_date), 
+                                                    by = "day"))
+prediction_data$predicted_prob <- predict(herbivory_model, 
+                                          newdata = prediction_data, 
+                                          type = "response")
+
+# Step 4: Create two separate plots for the y-axis ranges 0-0.1 and 0.9-1
+# Plot for y-axis 0-0.1
+plot_low <- ggplot(data = prop_data, aes(x = monitoring_date, y = herbivory_binary)) +
+  geom_jitter(width = 0.1, height = 0.02, color = "darkgray", alpha = 0.5) +
+  geom_line(data = prediction_data, aes(x = monitoring_date, y = predicted_prob), 
+            color = "firebrick3", size = 1) +
+  scale_y_continuous(limits = c(0, 0.1), 
+                     breaks = c(0, 0.05, 0.1), 
+                     labels = c("0", "0.05", "0.1")) +
+  scale_x_date(date_labels = "%d-%b", expand = c(0, 0)) +
+  theme_classic() +
+  xlab("") +
+  ylab("Probability of Herbivory") +
+  theme(axis.title.x = element_blank())
+
+# Plot for y-axis 0.9-1
+plot_high <- ggplot(data = prop_data, aes(x = monitoring_date, y = herbivory_binary)) +
+  geom_jitter(width = 0.1, height = 0.02, color = "darkgray", alpha = 0.5) +
+  geom_line(data = prediction_data, aes(x = monitoring_date, y = predicted_prob), 
+            color = "firebrick3", size = 1) +
+  scale_y_continuous(limits = c(0.9, 1), 
+                     breaks = c(0.9, 0.95, 1), 
+                     labels = c("0.9", "0.95", "1")) +
+  scale_x_date(date_labels = "%d-%b", expand = c(0, 0)) +
+  theme_classic() +
+  xlab("Monitoring Date") +
+  ylab("Probability of Herbivory")
+
+# Step 5: Combine the two plots using patchwork
+combined_plot <- plot_high / plot_low + 
+  plot_layout(heights = c(1, 1)) +
+  plot_annotation(title = "Probability of Herbivory Over Time",
+                  theme = theme(plot.title = element_text(hjust = 0.5)))
+
+# Step 6: Display the combined plot
+print(combined_plot)
+
+```
+
+
+```{r}
+# Retrieve all occurrences of the Galvezia genus
+galvezia_data <- occ_search(scientificName = "Galvezia", 
+                            limit = 1000, 
+                            hasCoordinate = TRUE)
+
+# Convert the results to a data frame
+galvezia_df <- galvezia_data$data %>%
+  filter(!is.na(decimalLatitude) & !is.na(decimalLongitude)) %>%
+  dplyr::select(species, decimalLatitude, decimalLongitude, year)
+galvezia_df <- na.omit(galvezia_df)
+
+Nelson <- read_excel("data/newcordinates_Nelson.xlsx")
+
+galvezia_df <- galvezia_df[, !colnames(galvezia_df) %in% "year"]
+
+galvezia_df <- rbind(galvezia_df, Nelson)
+
+# Arreglar nombres de especies segun la ultima indicación de Nelson
+galvezia_df$species[galvezia_df$species == "Galvezia lanceolata"] <- "Galvezia grandiflora"
+galvezia_df <- galvezia_df[galvezia_df$species != "Galvezia juncea", ]
+
+add_pseudoreplicates <- function(df, distance_km = 1) {
+  # Conversion factor from kilometers to degrees (approximation)
+  km_to_deg <- 1 / 111.32
+  
+  # Ensure the latitude and longitude columns are numeric
+  df$decimalLatitude <- as.numeric(df$decimalLatitude)
+  df$decimalLongitude <- as.numeric(df$decimalLongitude)
+  
+  # Create pseudoreplicates in each direction
+  pseudoreplicates <- df %>%
+    rowwise() %>%
+    do({
+      base_row <- .
+      lat <- as.numeric(base_row$decimalLatitude)
+      lon <- as.numeric(base_row$decimalLongitude)
+      
+      # Create replicas in the four directions
+      data.frame(
+        species = base_row$species,
+        decimalLatitude = c(lat + km_to_deg, lat - km_to_deg, lat, lat),
+        decimalLongitude = c(lon, lon, lon + km_to_deg, lon - km_to_deg)
+      )
+    }) %>%
+    ungroup()
+  
+  # Combine the original data with the pseudoreplicates
+  combined_df <- bind_rows(df, pseudoreplicates)
+  return(combined_df)
+}
+
+# Apply the function to add pseudoreplicates
+galvezia_df <- add_pseudoreplicates(galvezia_df)
+
+# Split the data by species
+galvezia_by_species <- galvezia_df %>% 
+  group_by(species) %>% 
+  group_split()
+
+# Load WorldClim data from the local path
+worldclim_files <- list.files("wc2.1_30s_bio", pattern = "wc2.1_30s_bio_", full.names = TRUE)
+worldclim <- stack(worldclim_files)
+
+# Function to extract environmental data for occurrences
+extract_env_data <- function(df) {
+  coordinates(df) <- ~decimalLongitude + decimalLatitude
+  crs(df) <- crs(worldclim)
+  
+  # Extract WorldClim data for each occurrence point
+  env_data <- raster::extract(worldclim, df)
+  env_df <- cbind(df@data, env_data)
+  
+  return(env_df)
+}
+
+# Apply the function to each species group
+env_data_list <- lapply(galvezia_by_species, extract_env_data)
+
+# Combine all environmental data into one data frame
+combined_env_data <- bind_rows(env_data_list)
+
+# View the combined environmental data
+head(combined_env_data)
+
+# Use dplyr::select to avoid any namespace issues
+biovars <- combined_env_data %>%
+  dplyr::select(matches("bio"))
+
+# Remove the prefix "wc2.1_30s_" from the variable names
+colnames(biovars) <- gsub("^wc2.1_30s_", "", colnames(biovars))
+
+# Perform PCA on the bioclimatic variables
+pca_result <- FactoMineR::PCA(biovars, scale.unit = TRUE, ncp = 5, graph = FALSE)
+
+# Visualize the PCA results
+factoextra::fviz_pca_var(pca_result, col.var = "contrib", 
+                         gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"), repel = TRUE)+
+  labs(x = "PC1 (46.7%)", y = "PC2 (21.1%)")
+
+# Extract the first three principal components from the PCA results
+pca_scores <- pca_result$ind$coord[, 1:3]  # Extract PC1, PC2, and PC3
+
+# Combine the PCA scores with the species data
+pca_species_data <- data.frame(species = combined_env_data$species, pca_scores)
+
+# Filter out the species you want to exclude
+#pca_species_data <- pca_species_data %>%
+ # filter(!species %in% c("Galvezia lanceolata", "Galvezia elisensii")) %>%
+  # distinct()  # Remove fully duplicate rows
+
+# Ensure that niche.dfdata contains only numeric values
+niche_df_combined <- pca_species_data %>%
+  dplyr::mutate(across(starts_with("Dim"), as.numeric)) %>%
+  drop_na()
+
+nsamples <- 10
+# Proceed with the niche analysis using the first three PCs
+niche.par <- tapply(1:nrow(niche_df_combined), niche_df_combined$species,
+                    function(ii) niw.post(nsamples = nsamples, X = niche_df_combined[ii, 2:4]))
+
+# Ensure that niche.dfdata contains only numeric values
+niche.dfdata <- tapply(1:nrow(niche_df_combined), niche_df_combined$species, function(ii) as.matrix(niche_df_combined[ii, 2:4]))
+
+
+clrs <- c("#E69F00", "#009e73", "#D55E00", "#0072B2")
+# Now plot the niches based on the principal components
+niche.plot(niche.par = niche.par, niche.data = niche.dfdata, pfrac = .05,
+           col = clrs, iso.names = expression(PC1, PC2, PC3), xlab = expression("Niches based on Climatic PCA"))
+
+# niche overlap plots for 95% niche region sizes
+nsamples <- 1000
+
+# Overlap calculation.  use nsamples = nprob = 10000 (1e4) for higher accuracy.
+# the variable over.stat can be supplied directly to the overlap.plot function
+
+over.stat <- overlap(niche.par, nreps = nsamples, nprob = 1e3, alpha = c(.95, 0.99))
+
+#The mean overlap metrics calculated across iteratations for both niche 
+#region sizes (alpha = .95 and alpha = .99) can be calculated and displayed in an array.
+over.mean <- apply(over.stat, c(1:2,4), mean)*100
+round(over.mean, 2)
+
+explained_variance <- pca_result$eig[, 2]  # Percentage of variance explained by each PC
+
+# Display the explained variance for all PCs
+explained_variance
+```
+
+
+```{r}
+GermData <- read_excel("data/galvezia.xlsx", sheet = "Sheet1")
+GermData$Germination <- GermData$Germination / 25
+GermData$`Germination Date` <- as.Date(GermData$`Germination Date`)
+GermData$Sowing <- as.Date(GermData$Sowing)
+GermData$Days <- as.numeric(GermData$`Germination Date` - GermData$Sowing)
+
+# Calculate cumulative germination
+GermData <- GermData %>%
+  group_by(Pretreatment, Substrate, `Collecting Date`, `Germination Date`) %>%
+  summarise(MeanGermination = mean(Germination) * 100,
+            SE = sd(Germination * 100) / sqrt(n())) %>%
+  arrange(`Germination Date`) %>%
+  mutate(CumulativeGermination = cumsum(MeanGermination))
+
+# Plot the cumulative germination
+ggplot(GermData, aes(x = `Germination Date`, y = CumulativeGermination, color = Substrate, linetype = Pretreatment)) +
+  geom_line(size = 1) +
+  geom_errorbar(aes(ymin = CumulativeGermination - SE, ymax = CumulativeGermination + SE), width = 0.2) +
+  facet_wrap(~ `Collecting Date`, scales = "free_y", ncol = 1) +
+  labs(x = "Germination Date", y = "Cumulative Germination (%)", color = "Substrate", linetype = "Pretreatment") +
+  theme_minimal() +
+  theme(strip.text = element_text(size = 12, face = "bold"))
+```
+
+```{r}
+# Read in data
+# Note: file needs to be saved as comma delimited CSV. Ask to put zeros or NAs in empty cells
+feno_data <- read_csv2("data/Matriz_general_2024-11-07-1435.csv") 
+
+# Preprocess data
+data <- feno_data %>%
+  mutate(
+    DayOfYear = yday(Fecha),  # Convert date to day of the year
+    Month = month(Fecha, label = TRUE),  # Extract month as a label for annotation
+    Flores = ifelse(Flores == "Sí", 1, 0)  # Convert "si" to 1 and "no" to 0
+  )
+
+# Calculate daily flowering probability for blue bars
+flowering_prob_daily <- data %>%
+  group_by(DayOfYear) %>%
+  summarise(FloweringProbability = mean(Flores)) %>%
+  ungroup()
+
+# Calculate monthly average flowering probability for the smooth line
+flowering_prob_monthly <- data %>%
+  group_by(Month) %>%
+  summarise(FloweringProbability = mean(Flores)) %>%
+  ungroup() %>%
+  mutate(MonthNumeric = as.numeric(Month))
+
+# Extract unique monitoring dates for black lines
+monitoring_dates <- data %>%
+  distinct(DayOfYear)
+
+# Create circular plot with blue flowering probability bars, smoothed line, and black monitoring lines
+ggplot() +
+  # All monitoring dates as black lines
+  geom_bar(data = monitoring_dates, aes(x = DayOfYear, y = 1), 
+           stat = "identity", width = 1, fill = "#E69F00", alpha = 0.4) +
+  # Flowering probability (blue bars)
+  geom_bar(data = flowering_prob_daily, aes(x = DayOfYear, y = FloweringProbability), 
+           stat = "identity", width = 1, fill = "#009e73") +
+  # Smoothed monthly line with gradient
+  geom_line(data = flowering_prob_monthly, 
+            aes(x = MonthNumeric * 30, y = FloweringProbability, color = FloweringProbability), 
+            size = 0.8) +
+  scale_color_gradient(low = "#D55E00", high = "#0072B2", name = "Flowering\nProbability") +  # Updated legend title
+  coord_polar(theta = "x", start = 0) +
+  scale_x_continuous(
+    breaks = seq(15, 365, by = 30),  # Monthly divisions
+    labels = month.abb  # Short month names
+  ) +
+  labs(
+    x = "Period of the Year"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(size = 10, angle = 45, vjust = 0.5),
+    axis.title.y = element_blank(),  # Remove y-axis title
+    axis.text.y = element_blank(),   # Remove y-axis values
+    legend.position = "right"
+  )
+```
+
+```{r}
+# Load necessary libraries
+library(survival)
+library(survminer)
+library(dplyr)
+
+# Convert Fecha to Date format with specified format
+feno_data$Fecha <- as.Date(feno_data$Fecha, format = "%d-%m-%Y")
+
+# Prepare survival data with time-varying covariates
+# Calculate time in days since each plant's first monitoring date
+data <- feno_data %>%
+  group_by(Código) %>%
+  arrange(Fecha) %>%
+  mutate(
+    start_time = ifelse(row_number() == 1, 0, as.numeric(Fecha - lag(Fecha))),
+    end_time = as.numeric(Fecha - min(Fecha)),
+    event = ifelse(Estado == "Muerto", 1, 0)
+  ) %>%
+  ungroup()
+
+# Fit the Cox model
+cox_model <- coxph(Surv(start_time, end_time, event) ~ Tratamiento + cluster(Código), data = data)
+
+# Summary of the model
+summary(cox_model)
+
+#ni el cox model o un Kapplan Meier funcionan mucn muy, poco tiempo/datos?
+```
+
+```{r}
+siembra <- read_csv2("data/Matriz_Siembra_Playa_TN.csv") 
+monitoreo <- read_csv2("data/Matriz_monitoreo_Playa_TN.csv")
+monitoreo <- merge(monitoreo, siembra[, c("Código", "Fecha siembra")], by = "Código", all.x = TRUE)
+monitoreo$`Fecha siembra` <- as.Date(monitoreo$`Fecha siembra`, format = "%d-%m-%Y")
+ultimas_fechas <- head(sort(monitoreo$`Fecha siembra`, decreasing = TRUE), 5)
+print(ultimas_fechas)
+monitoreo_filtrado <- subset(monitoreo, `Fecha siembra` >= as.Date("2024-05-17"))
+num_codigos_unicos <- length(unique(monitoreo_filtrado$Código))
+monitoreo_filtrado$Estado <- ifelse(monitoreo_filtrado$Estado %in% c("Bueno", "Regular"), 1, 0)
+monitoreo_ordenado <- monitoreo_filtrado[order(monitoreo_filtrado$Código, monitoreo_filtrado$Fecha), ]
+monitoreo_ordenado <- monitoreo_ordenado %>%
+  group_by(Código) %>%
+  mutate(Min_Altura = min(Altura, na.rm = TRUE)) %>%
+  ungroup()
+
+model_no_random <- glm(Estado ~ Min_Altura+Tratamiento, 
+                       data = monitoreo_ordenado, 
+                       family = binomial(link = "logit"))
+summary(model_no_random)
+anova_results<-anova(model_no_random)
+p_value <- summary(model_no_random)$coefficients["Min_Altura", "Pr(>|z|)"]
+anova_df <- tidy(anova_results)
+min_altura_p_value <- anova_df %>% filter(term == "Min_Altura") %>% pull(p.value)
+
+last_monitoring <- monitoreo_ordenado %>%
+  group_by(Código) %>%
+  filter(Fecha == max(Fecha, na.rm = TRUE)) %>%
+  ungroup()
+
+ggplot(last_monitoring, aes(x = Min_Altura, y = Estado)) +
+  geom_jitter(width = 0, height = 0.02, alpha = 0.7) +  # Add jitter for better visibility
+  geom_smooth(method = "glm", method.args = list(family = binomial), se = TRUE, color = "blue") +  # Logistic regression curve
+  labs(
+    x = "Initial Height (cm)",
+    y = "Final Survival"
+  ) +
+  annotate(
+    "text", x = max(last_monitoring$Min_Altura) - 10, y = 0.45,
+    label = paste("p =", signif(min_altura_p_value, 2)), size = 4, hjust = 1
+  ) +
+  theme_minimal()
+
+anova(model_no_random)
+```
